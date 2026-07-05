@@ -143,6 +143,34 @@ This runs the whole stack in-browser, using some WASM-based components. This is 
 -   The dotnet core engine built in [Blazor](https://dotnet.microsoft.com/apps/aspnet/web-apps/blazor), representing an application server
 -   The UI "fetches" data from the Blazor app, which uses `FlowerBI.Engine` to generate SQL queries and runs them against sql.js. It does some ugly hackery to make the queries compatible, as they are currently generated to target Microsoft SQL Server which has a different syntax for many basic things.
 
+## Database dialects
+
+`FlowerBI.Engine` generates mostly-standard ANSI SQL. The handful of things that
+genuinely differ between databases — identifier quoting, `LIMIT`/`OFFSET` style
+pagination, conditional expressions, float casts, boolean literals and `NULL`
+ordering — are isolated behind the `ISqlFormatter` interface. Pick the formatter
+that matches your database and pass it to `Query.ToSql` / `Query.Run` / `Query.Stream`:
+
+| Database                  | Formatter             |
+| ------------------------- | --------------------- |
+| Microsoft SQL Server      | `SqlServerFormatter`  |
+| SQLite                    | `SqlLiteFormatter`    |
+| PostgreSQL                | `PostgresFormatter`   |
+
+The engine executes queries through Dapper against any `System.Data.IDbConnection`,
+so the actual database driver is entirely up to you — for example
+`Microsoft.Data.SqlClient` for SQL Server or `Npgsql` for PostgreSQL. No part of the
+engine depends on a specific provider.
+
+To support another database, implement `ISqlFormatter` for its dialect. The default
+interface methods already cover the common (SQL Server / SQLite) behaviour, so an
+implementation only needs to override what is genuinely different.
+
+> Note: `PostgresFormatter` quotes identifiers with double quotes, which preserves
+> the exact casing of your schema, table and column names. PostgreSQL folds unquoted
+> identifiers to lower case, so the objects in your database must be created with the
+> same casing used in your FlowerBI schema.
+
 ## Reference Documentation
 
 Gradually appearing:

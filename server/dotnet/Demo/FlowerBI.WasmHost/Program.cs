@@ -69,7 +69,7 @@ public class Program
         {
             var query = new Query(parsed, Demo);
 
-            var filterParams = new EmbeddedFilterParameters();
+            var filterParams = new EmbeddedFilterParameters(Formatter);
             sql = query.ToSql(Formatter, filterParams, []);
 
             return await JsRuntime.InvokeAsync<string>("querySql", sql);

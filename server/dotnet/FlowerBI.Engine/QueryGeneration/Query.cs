@@ -71,8 +71,14 @@ public class Query(QueryJson json, Schema schema)
         {{/if}}
         """;
 
+    // SQL identifiers can contain characters that Handlebars would otherwise HTML-escape
+    // (e.g. Postgres quotes identifiers with "), so escaping is disabled for these templates.
+    private static readonly IHandlebars _handlebars = Handlebars.Create(
+        new HandlebarsConfiguration { NoEscape = true }
+    );
+
     private static readonly HandlebarsTemplate<object, string> _templateWithoutCalculations =
-        Handlebars.Compile(
+        _handlebars.Compile(
             $"""
             {_templateMain}
             {_templateFooter}
@@ -80,7 +86,7 @@ public class Query(QueryJson json, Schema schema)
         );
 
     private static readonly HandlebarsTemplate<object, string> _templateWithCalculations =
-        Handlebars.Compile(
+        _handlebars.Compile(
             $$$"""
             with calculation_source as (
                 {{{_templateMain}}}
@@ -174,7 +180,7 @@ public class Query(QueryJson json, Schema schema)
             (totals ? null : Select)
                 ?.Select(
                     (c, i) =>
-                        $"{sql.IdentifierPair(joins.GetAlias(c.Value.Table, c.JoinLabel), c.Value.DbName)} Select{i}"
+                        $"{sql.IdentifierPair(joins.GetAlias(c.Value.Table, c.JoinLabel), c.Value.DbName)} {sql.Identifier($"Select{i}")}"
                 )
                 .ToList() ?? [];
 
@@ -182,7 +188,7 @@ public class Query(QueryJson json, Schema schema)
             Aggregations
                 ?.Select(
                     (a, i) =>
-                        $"{FormatAggFunction(a.Function, joins.Aliased(a.Column, sql), a.Filters, joins, sql, filterParams)} Value{i}"
+                        $"{FormatAggFunction(a.Function, joins.Aliased(a.Column, sql), a.Filters, joins, sql, filterParams)} {sql.Identifier($"Value{i}")}"
                 )
                 .ToList() ?? [];
 
@@ -211,16 +217,17 @@ public class Query(QueryJson json, Schema schema)
                 ? string.Join(
                     ", ",
                     OrderBy.Select(x =>
-                        FindIndexedOrderingColumn(x) ?? FindNamedSelectOrderingColumn(x, Select)
+                        FindIndexedOrderingColumn(x, sql)
+                        ?? FindNamedSelectOrderingColumn(x, Select, sql)
                     )
                 )
-            : aggs.Count > 0 ? $"{(Select?.Count ?? 0) + 1} desc"
-            : "1 asc";
+            : aggs.Count > 0 ? sql.OrderByTerm((Select?.Count ?? 0) + 1, true)
+            : sql.OrderByTerm(1, false);
 
         var calculations =
             Calculations
-                ?.Select(x => x.ToSql(sql, i => $"Value{i}"))
-                .Select((c, i) => $"{c} Value{(Aggregations?.Count ?? 0) + i}")
+                ?.Select(x => x.ToSql(sql, i => sql.Identifier($"Value{i}")))
+                .Select((c, i) => $"{c} {sql.Identifier($"Value{(Aggregations?.Count ?? 0) + i}")}")
                 .ToList() ?? [];
 
         var template =
@@ -244,12 +251,13 @@ public class Query(QueryJson json, Schema schema)
         return (sqlFromTemplate, joinedTables);
     }
 
-    public static string FindIndexedOrderingColumn(Ordering ordering) =>
-        ordering.Column == null ? $"{ordering.Index + 1} {ordering.Direction}" : null;
+    public static string FindIndexedOrderingColumn(Ordering ordering, ISqlFormatter sql) =>
+        ordering.Column == null ? sql.OrderByTerm(ordering.Index + 1, ordering.Descending) : null;
 
     public static string FindNamedSelectOrderingColumn(
         Ordering ordering,
-        IEnumerable<LabelledColumn> selects
+        IEnumerable<LabelledColumn> selects,
+        ISqlFormatter sql
     )
     {
         var found = selects.Select((c, n) => (c, n)).FirstOrDefault(x => x.c == ordering.Column);
@@ -260,7 +268,7 @@ public class Query(QueryJson json, Schema schema)
             );
         }
 
-        return $"{found.n + 1} {ordering.Direction}";
+        return sql.OrderByTerm(found.n + 1, ordering.Descending);
     }
 
     private static readonly Regex SanitiseCommentPattern = new("[^\\w\\d\\r\\n]+");
@@ -340,7 +348,7 @@ public class Query(QueryJson json, Schema schema)
         params Filter[] outerFilters
     )
     {
-        var filterParams = new DapperFilterParameters();
+        var filterParams = new DapperFilterParameters(sql);
 
         var querySql = ToSql(sql, filterParams, outerFilters);
 

@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using Dapper;
@@ -38,29 +39,30 @@ public class NullFilterParameters : IFilterParameters
     public static readonly IFilterParameters Singleton = new NullFilterParameters();
 }
 
-public class EmbeddedFilterParameters : IFilterParameters
+public class EmbeddedFilterParameters(ISqlFormatter sql) : IFilterParameters
 {
     public string this[Filter filter] =>
         filter.Value is string str ? $"'{str}'"
         : filter.Value is DateTime dt ? $"'{dt:yyyy-MM-dd}'"
-        : filter.Value is true ? "1"
-        : filter.Value is false ? "0"
+        : filter.Value is bool b ? sql.Bool(b)
         : $"{filter.Value}";
 }
 
-public class DapperFilterParameters : IFilterParameters
+public class DapperFilterParameters(ISqlFormatter sql) : IFilterParameters
 {
     public DynamicParameters DapperParams { get; } = new DynamicParameters();
 
     private readonly Dictionary<Filter, string> _names = new Dictionary<Filter, string>();
 
     private static string FormatValue(object val) =>
-        val is IEnumerable<object> list ? string.Join(", ", list) : val?.ToString();
+        val is string s ? s
+        : val is IEnumerable list ? string.Join(", ", list.Cast<object>())
+        : val?.ToString();
 
     public override string ToString() =>
         string.Join(", ", _names.Select(x => $"{x.Value} = {FormatValue(x.Key.Value)}"));
 
-    private static bool TryGetSafeLiteral(object val, out string literal)
+    private bool TryGetSafeLiteral(object val, out string literal)
     {
         if (val is int or long or short or decimal or float or double)
         {
@@ -70,11 +72,13 @@ public class DapperFilterParameters : IFilterParameters
 
         if (val is bool b)
         {
-            literal = b ? "1" : "0";
+            literal = sql.Bool(b);
             return true;
         }
 
-        if (val is IEnumerable<object> seq)
+        // Any non-string sequence (e.g. int[], object[]) of safe values can be embedded
+        // as a SQL list literal, avoiding provider-specific list-parameter expansion.
+        if (val is not string && val is IEnumerable seq)
         {
             var parts = new List<string>();
             foreach (var item in seq)
